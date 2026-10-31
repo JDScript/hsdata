@@ -1,0 +1,48 @@
+name: Sync upstream
+
+# Append-only archive of HearthSim/hsdata: master only fast-forwards and existing tags never move.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Mirror master and tags
+        env:
+          UPSTREAM: https://github.com/HearthSim/hsdata.git
+          ARCHIVE: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          git ls-remote "$UPSTREAM" refs/heads/master 'refs/tags/*' | sort > upstream.refs
+          git ls-remote "$ARCHIVE" refs/heads/master 'refs/tags/*' | sort > archive.refs
+          if cmp -s upstream.refs archive.refs; then
+            echo "Archive is up to date."
+            exit 0
+          fi
+
+          changed=$(comm -23 <(grep refs/tags/ archive.refs) <(grep refs/tags/ upstream.refs) || true)
+          if [ -n "$changed" ]; then
+            echo "::error::Upstream moved or deleted archived tags; refusing to follow."
+            echo "$changed"
+            exit 1
+          fi
+
+          git clone --quiet --mirror "$UPSTREAM" upstream.git
+          archived=$(awk '$2 == "refs/heads/master" { print $1 }' archive.refs)
+          if ! git -C upstream.git merge-base --is-ancestor "$archived" refs/heads/master; then
+            echo "::error::Upstream master is not a fast-forward of the archive; refusing to rewrite history."
+            exit 1
+          fi
+
+          git -C upstream.git push "$ARCHIVE" refs/heads/master:refs/heads/master 'refs/tags/*:refs/tags/*'
